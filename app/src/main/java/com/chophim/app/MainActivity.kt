@@ -31,6 +31,10 @@ class MainActivity : AppCompatActivity() {
     private fun isAd(host: String?) =
         host != null && adHosts.any { host == it || host.endsWith(".$it") }
 
+    private fun isShortener(host: String?) =
+        host != null && (host == "u.gy" || host.endsWith(".u.gy") ||
+                host == "u2l.io" || host.endsWith(".u2l.io"))
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,6 +47,10 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = false
+            // Giả làm Chrome di động để trang không nhận ra WebView
+            userAgentString = userAgentString
+                .replace("; wv", "")
+                .replace("Version/4.0 ", "")
         }
 
         web.webChromeClient = object : WebChromeClient() {
@@ -81,14 +89,19 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(
                 view: WebView, req: WebResourceRequest
             ): Boolean {
+                val scheme = req.url.scheme ?: return true
+                if (scheme != "http" && scheme != "https") return true
                 val host = req.url.host ?: return true
                 if (isAd(host)) return true
+                if (isShortener(host)) return false
                 val site = siteHost ?: return false
                 return !(host == site || host.endsWith(".$site"))
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                if (siteHost == null) siteHost = Uri.parse(url).host
+                val h = Uri.parse(url).host
+                // Chỉ khóa vào trang thật, không khóa vào trang rút gọn link
+                if (siteHost == null && h != null && !isShortener(h)) siteHost = h
             }
         }
 
