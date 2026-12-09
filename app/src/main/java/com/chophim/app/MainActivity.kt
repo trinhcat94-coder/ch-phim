@@ -28,12 +28,75 @@ class MainActivity : AppCompatActivity() {
         "popcash.net", "hilltopads.net", "clickadu.com", "histats.com"
     )
 
+    // Các từ khóa tên nhà cái: chặn luôn nếu domain chứa chúng
+    private val badWords = listOf(
+        "qq88", "789bet", "f8bet", "11bet", "fc88", "hi88", "jun88", "kubet",
+        "new88", "8xbet", "78win", "sunwin", "shbet", "m88", "w88", "fb88",
+        "188bet", "okvip", "go88", "rikvip", "nhacai", "casino"
+    )
+
     private fun isAd(host: String?) =
-        host != null && adHosts.any { host == it || host.endsWith(".$it") }
+        host != null && (adHosts.any { host == it || host.endsWith(".$it") } ||
+                badWords.any { host.contains(it) })
 
     private fun isShortener(host: String?) =
         host != null && (host == "u.gy" || host.endsWith(".u.gy") ||
                 host == "u2l.io" || host.endsWith(".u2l.io"))
+
+    // Đoạn JS dọn banner: xóa mọi link-ảnh trỏ ra ngoài trang + popup nổi chứa nó
+    private val cleaner = """
+(function(){
+  if (window.__adBlockOn) return;
+  window.__adBlockOn = true;
+  var me = location.hostname.replace(/^www\./,'');
+  function hostOf(u){ try { return new URL(u, location.href).hostname; } catch(e){ return ''; } }
+  function ext(h){
+    h = (h||'').replace(/^www\./,'');
+    return h !== '' && h !== me && !h.endsWith('.'+me) && !me.endsWith('.'+h);
+  }
+  function hasVisual(a){
+    if (a.querySelector('img,picture,video,canvas')) return true;
+    var bg = getComputedStyle(a).backgroundImage;
+    return !!bg && bg !== 'none';
+  }
+  function allExt(root){
+    var l = root.querySelectorAll('a[href]');
+    for (var i=0;i<l.length;i++){ if (!ext(hostOf(l[i].href))) return false; }
+    return true;
+  }
+  function kill(a){
+    var el = a, fixed = null;
+    for (var i=0; i<8 && el && el !== document.body; i++){
+      var p = getComputedStyle(el).position;
+      if (p === 'fixed' || p === 'sticky') fixed = el;
+      el = el.parentElement;
+    }
+    if (fixed && allExt(fixed) && (fixed.innerText||'').trim().length < 40){
+      fixed.remove(); return;
+    }
+    var n = a;
+    for (var j=0; j<3; j++){
+      var par = n.parentElement;
+      if (!par || par === document.body) break;
+      if (par.children.length === 1 && (par.innerText||'').trim() === '') n = par; else break;
+    }
+    n.remove();
+  }
+  function scan(){
+    var as = document.querySelectorAll('a[href]');
+    for (var i=0;i<as.length;i++){
+      var a = as[i];
+      if (/^https?:/i.test(a.href) && ext(hostOf(a.href)) && hasVisual(a)) kill(a);
+    }
+  }
+  scan();
+  new MutationObserver(function(){
+    clearTimeout(window.__adT);
+    window.__adT = setTimeout(scan, 150);
+  }).observe(document.documentElement, {childList:true, subtree:true});
+  setInterval(scan, 1500);
+})();
+"""
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,7 +110,6 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = false
-            // Giả làm Chrome di động để trang không nhận ra WebView
             userAgentString = userAgentString
                 .replace("; wv", "")
                 .replace("Version/4.0 ", "")
@@ -100,8 +162,8 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 val h = Uri.parse(url).host
-                // Chỉ khóa vào trang thật, không khóa vào trang rút gọn link
                 if (siteHost == null && h != null && !isShortener(h)) siteHost = h
+                if (h != null && !isShortener(h)) view.evaluateJavascript(cleaner, null)
             }
         }
 
