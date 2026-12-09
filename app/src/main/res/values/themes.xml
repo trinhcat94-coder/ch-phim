@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.Chophim" parent="Theme.AppCompat.DayNight.NoActionBar" />
+</resources>
