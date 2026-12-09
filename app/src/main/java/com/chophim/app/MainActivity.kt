@@ -1,6 +1,7 @@
 package com.chophim.app
 
 import android.annotation.SuppressLint
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
@@ -161,6 +162,8 @@ class MainActivity : AppCompatActivity() {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 )
                 bars(false)
+                // Vào fullscreen: xoay ngang
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
 
             override fun onHideCustomView() {
@@ -169,6 +172,8 @@ class MainActivity : AppCompatActivity() {
                 customCallback?.onCustomViewHidden()
                 customCallback = null
                 bars(true)
+                // Thoát fullscreen: trả về chế độ xoay bình thường
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
 
