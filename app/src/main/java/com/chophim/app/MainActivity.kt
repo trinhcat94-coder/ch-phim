@@ -1,10 +1,16 @@
 package com.chophim.app
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -12,9 +18,12 @@ import android.webkit.*
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -133,11 +142,33 @@ class MainActivity : AppCompatActivity() {
 })();
 """
 
+    // Giả vờ trang luôn đang hiển thị, để trình phát không tự dừng khi app ra nền
+    private val keepAlive = """
+(function(){
+  try {
+    Object.defineProperty(document, 'hidden', { get: function(){ return false; }, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { get: function(){ return 'visible'; }, configurable: true });
+    document.addEventListener('visibilitychange', function(e){ e.stopImmediatePropagation(); }, true);
+    window.addEventListener('blur', function(e){ e.stopImmediatePropagation(); }, true);
+  } catch(e) {}
+})();
+"""
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         web = WebView(this)
         setContentView(web)
+
+        // Android 13+: xin quyền hiện thông báo (cho thông báo chạy nền)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1
+            )
+        }
 
         web.settings.apply {
             javaScriptEnabled = true
@@ -218,9 +249,67 @@ class MainActivity : AppCompatActivity() {
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(web, skipper, setOf("*"))
+            WebViewCompat.addDocumentStartJavaScript(web, keepAlive, setOf("*"))
         }
 
         web.loadUrl("https://u.gy/chophim")
+    }
+
+    // ---- Chạy nền + popup thu nhỏ ----
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        startBackground()
+        if (customView != null) enterPip()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        web.onResume()
+        stopBackground()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean, newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // Người dùng bấm X đóng popup: dừng phát hẳn
+        if (!isInPictureInPictureMode && lifecycle.currentState == Lifecycle.State.CREATED) {
+            web.evaluateJavascript(
+                "document.querySelectorAll('video,audio').forEach(function(m){m.pause();});", null
+            )
+            web.onPause()
+            stopBackground()
+        }
+    }
+
+    override fun onDestroy() {
+        stopBackground()
+        super.onDestroy()
+    }
+
+    private fun enterPip() {
+        if (Build.VERSION.SDK_INT >= 26 &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            try {
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .build()
+                )
+            } catch (e: Exception) { }
+        }
+    }
+
+    private fun startBackground() {
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, PlaybackService::class.java))
+        } catch (e: Exception) { }
+    }
+
+    private fun stopBackground() {
+        try { stopService(Intent(this, PlaybackService::class.java)) } catch (e: Exception) { }
     }
 
     private fun bars(show: Boolean) {
