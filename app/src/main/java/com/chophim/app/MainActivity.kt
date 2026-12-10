@@ -3,9 +3,11 @@ package com.chophim.app
 import android.annotation.SuppressLint
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.*
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
@@ -222,6 +224,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bars(show: Boolean) {
+        // Cho phép vẽ lấn vào vùng tai thỏ / camera khi fullscreen
+        if (Build.VERSION.SDK_INT >= 28) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode =
+                if (show) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
         val c = WindowInsetsControllerCompat(window, window.decorView)
         WindowCompat.setDecorFitsSystemWindows(window, show)
         if (show) c.show(WindowInsetsCompat.Type.systemBars())
