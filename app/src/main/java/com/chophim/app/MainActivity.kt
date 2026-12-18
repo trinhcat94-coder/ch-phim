@@ -2,20 +2,37 @@ package com.chophim.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.util.Rational
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.*
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -27,13 +44,32 @@ import androidx.lifecycle.Lifecycle
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
+
+    private companion object {
+        const val ACTION_PIP = "com.chophim.app.PIP_CMD"
+    }
 
     private lateinit var web: WebView
     private var siteHost: String? = null
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
+
+    // Fullscreen: lớp phủ vuốt chỉnh âm lượng / độ sáng
+    private var fsContainer: GestureLayout? = null
+    private var hud: TextView? = null
+    private val ui = Handler(Looper.getMainLooper())
+    private val hideHud = Runnable { hud?.visibility = View.GONE }
+    private var startBrightness = 0.5f
+    private var startVolume = 0f
+    private var maxVolume = 15
+    private val audio by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+
+    // Popup: trạng thái phát để đổi icon Phát / Tạm dừng
+    private var playing = true
 
     private val adHosts = listOf(
         "doubleclick.net", "googlesyndication.com", "googleadservices.com",
@@ -154,9 +190,134 @@ class MainActivity : AppCompatActivity() {
 })();
 """
 
+    // Điều khiển video từ nút popup: phát/dừng, tập trước/sau (chạy cả trong iframe)
+    private val controller = """
+(function(){
+  if (window.__ctlOn) return;
+  window.__ctlOn = true;
+  var NEXT_RE = /(tập\s*(tiếp|sau|kế)|tiếp\s*theo|next\s*(ep|episode))/i;
+  var PREV_RE = /(tập\s*trước|trước\s*đó|prev(ious)?\s*(ep|episode))/i;
+  var BAD_CLS = /swiper|slick|carousel|owl|splide|flickity|slider|pagination/i;
+
+  function main(){
+    var vs = document.querySelectorAll('video'), best = null, bs = -1;
+    for (var i = 0; i < vs.length; i++){
+      var v = vs[i];
+      if (!(v.readyState > 0 || v.currentSrc)) continue;
+      var s = v.clientWidth * v.clientHeight + (isFinite(v.duration) ? v.duration : 0);
+      if (s > bs){ bs = s; best = v; }
+    }
+    return best;
+  }
+  function report(){
+    var v = main();
+    if (!v) return false;
+    try { if (window.ChophimBridge) window.ChophimBridge.playState(!v.paused && !v.ended); } catch(e){}
+    return true;
+  }
+  ['play','playing','pause','ended'].forEach(function(t){
+    document.addEventListener(t, function(e){ if (e.target === main()) report(); }, true);
+  });
+
+  function label(el){
+    return ((el.innerText || el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).trim();
+  }
+  function findCtl(dir){
+    var re = dir > 0 ? NEXT_RE : PREV_RE;
+    var els = document.querySelectorAll('a, button, [role="button"]');
+    for (var i = 0; i < els.length; i++){
+      var e = els[i], t = label(e);
+      if (t.length > 0 && t.length < 30 && re.test(t) && !BAD_CLS.test(e.getAttribute('class') || '')) return e;
+    }
+    var sel = dir > 0 ? '[class*="next-ep" i], [class*="next_ep" i], [class*="nextep" i]' : '[class*="prev-ep" i], [class*="prev_ep" i], [class*="prevep" i]';
+    return document.querySelector(sel);
+  }
+  function stepEpisode(dir){
+    var c = findCtl(dir);
+    if (c){ c.click(); return true; }
+    var act = document.querySelector('[class*="episode" i] .active, [class*="episode" i] .current, [class*="episode" i] [aria-current], [class*="ep-" i] .active, [class*="playlist" i] .active, [class*="playlist" i] .current');
+    if (act){
+      var el = act;
+      for (var i = 0; i < 2 && el; i++){
+        var sib = dir > 0 ? el.nextElementSibling : el.previousElementSibling;
+        if (sib && sib.tagName === el.tagName){
+          var t = sib.matches('a, button, [role="button"]') ? sib : sib.querySelector('a, button, [role="button"]');
+          if (t){ t.click(); return true; }
+        }
+        el = el.parentElement;
+      }
+    }
+    return false;
+  }
+  function seek(v, d){
+    try { v.currentTime = Math.max(0, Math.min(isFinite(v.duration) ? v.duration : 1e9, v.currentTime + d)); } catch(e){}
+  }
+  function relay(cmd){
+    var fr = document.querySelectorAll('iframe');
+    for (var i = 0; i < fr.length; i++){
+      try { fr[i].contentWindow.postMessage({ __chophim: 1, cmd: cmd }, '*'); } catch(e){}
+    }
+  }
+  function handle(cmd){
+    var did = false;
+    if (cmd === 'toggle'){
+      var v = main();
+      if (v){
+        if (v.paused){ var p = v.play(); if (p && p.catch) p.catch(function(){}); } else { v.pause(); }
+        did = true;
+      }
+    } else if (cmd === 'report'){
+      did = report();
+    } else if (cmd === 'next' || cmd === 'prev'){
+      var dir = cmd === 'next' ? 1 : -1;
+      did = stepEpisode(dir);
+      if (!did){ var m = main(); if (m){ seek(m, dir * 10); did = true; } }
+    }
+    if (!did) relay(cmd);
+  }
+  window.addEventListener('message', function(e){
+    var d = e.data;
+    if (d && d.__chophim === 1 && e.source === window.parent) handle(d.cmd);
+  });
+  window.__chophimCmd = function(cmd){ handle(cmd); };
+})();
+"""
+
+    // Cầu nối: trang báo cho app biết video đang phát hay dừng
+    private inner class Bridge {
+        @JavascriptInterface
+        fun playState(p: Boolean) {
+            runOnUiThread {
+                if (playing != p) {
+                    playing = p
+                    if (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode) updatePip()
+                }
+            }
+        }
+    }
+
+    // Nhận lệnh từ các nút của popup
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val cmd = intent?.getStringExtra("cmd") ?: return
+            if (cmd == "toggle") {
+                playing = !playing
+                if (Build.VERSION.SDK_INT >= 26) updatePip()
+            }
+            sendCmd(cmd)
+        }
+    }
+
+    private fun sendCmd(cmd: String) {
+        web.evaluateJavascript("window.__chophimCmd && window.__chophimCmd('$cmd')", null)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Phím âm lượng cứng luôn chỉnh âm lượng phim
+        volumeControlStream = AudioManager.STREAM_MUSIC
+
         web = WebView(this)
         setContentView(web)
 
@@ -170,6 +331,10 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        ContextCompat.registerReceiver(
+            this, pipReceiver, IntentFilter(ACTION_PIP), ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
         web.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -181,6 +346,8 @@ class MainActivity : AppCompatActivity() {
                 .replace("Version/4.0 ", "")
         }
 
+        web.addJavascriptInterface(Bridge(), "ChophimBridge")
+
         web.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(
                 v: WebView?, d: Boolean, u: Boolean, m: android.os.Message?
@@ -190,8 +357,24 @@ class MainActivity : AppCompatActivity() {
                 if (customView != null) { cb.onCustomViewHidden(); return }
                 customView = view
                 customCallback = cb
-                (window.decorView as FrameLayout).addView(
+
+                val container = GestureLayout(this@MainActivity)
+                container.addView(
                     view, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                )
+                val h = makeHud()
+                container.addView(h)
+                hud = h
+                container.onGestureStart = { left -> gestureStart(left) }
+                container.onGestureMove = { left, frac -> gestureMove(left, frac) }
+                container.onGestureEnd = {
+                    ui.removeCallbacks(hideHud)
+                    ui.postDelayed(hideHud, 700)
+                }
+                fsContainer = container
+                (window.decorView as FrameLayout).addView(
+                    container, FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 )
                 bars(false)
@@ -200,10 +383,18 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onHideCustomView() {
-                customView?.let { (window.decorView as FrameLayout).removeView(it) }
+                fsContainer?.let {
+                    (window.decorView as FrameLayout).removeView(it)
+                    it.removeAllViews()
+                }
+                fsContainer = null
+                hud = null
+                ui.removeCallbacks(hideHud)
                 customView = null
                 customCallback?.onCustomViewHidden()
                 customCallback = null
+                // Trả độ sáng về mặc định của hệ thống
+                setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
                 bars(true)
                 // Thoát fullscreen: trả về chế độ xoay bình thường
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -250,12 +441,80 @@ class MainActivity : AppCompatActivity() {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(web, skipper, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, keepAlive, setOf("*"))
+            WebViewCompat.addDocumentStartJavaScript(web, controller, setOf("*"))
         }
 
         web.loadUrl("https://u.gy/chophim")
     }
 
-    // ---- Chạy nền + popup thu nhỏ ----
+    // ---- Vuốt chỉnh độ sáng (nửa trái) và âm lượng (nửa phải) khi fullscreen ----
+
+    private fun gestureStart(left: Boolean) {
+        if (left) {
+            startBrightness = currentBrightness()
+        } else {
+            maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            startVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+        }
+    }
+
+    private fun gestureMove(left: Boolean, frac: Float) {
+        if (left) {
+            val b = (startBrightness + frac).coerceIn(0.02f, 1f)
+            setBrightness(b)
+            showHud("Độ sáng " + (b * 100).roundToInt() + "%")
+        } else {
+            val v = (startVolume + frac * maxVolume).roundToInt().coerceIn(0, maxVolume)
+            try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0) } catch (e: Exception) { }
+            showHud("Âm lượng " + (v * 100 / maxVolume) + "%")
+        }
+    }
+
+    private fun currentBrightness(): Float {
+        val b = window.attributes.screenBrightness
+        if (b >= 0f) return b
+        return try {
+            (Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f)
+                .coerceIn(0.05f, 1f)
+        } catch (e: Exception) { 0.5f }
+    }
+
+    private fun setBrightness(v: Float) {
+        val lp = window.attributes
+        lp.screenBrightness = v
+        window.attributes = lp
+    }
+
+    private fun showHud(text: String) {
+        hud?.let {
+            it.text = text
+            it.visibility = View.VISIBLE
+            ui.removeCallbacks(hideHud)
+            ui.postDelayed(hideHud, 900)
+        }
+    }
+
+    private fun makeHud(): TextView {
+        val d = resources.displayMetrics.density
+        return TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            gravity = Gravity.CENTER
+            setPadding((20 * d).toInt(), (10 * d).toInt(), (20 * d).toInt(), (10 * d).toInt())
+            background = GradientDrawable().apply {
+                setColor(0xAA000000.toInt())
+                cornerRadius = 24 * d
+            }
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply { topMargin = (40 * d).toInt() }
+        }
+    }
+
+    // ---- Chạy nền + popup thu nhỏ (có nút Trước / Phát-Dừng / Tiếp) ----
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
@@ -273,8 +532,11 @@ class MainActivity : AppCompatActivity() {
         isInPictureInPictureMode: Boolean, newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        // Người dùng bấm X đóng popup: dừng phát hẳn
-        if (!isInPictureInPictureMode && lifecycle.currentState == Lifecycle.State.CREATED) {
+        if (isInPictureInPictureMode) {
+            sendCmd("report")
+            updatePip()
+        } else if (lifecycle.currentState == Lifecycle.State.CREATED) {
+            // Người dùng bấm X đóng popup: dừng phát hẳn
             web.evaluateJavascript(
                 "document.querySelectorAll('video,audio').forEach(function(m){m.pause();});", null
             )
@@ -284,8 +546,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(pipReceiver) } catch (e: Exception) { }
+        ui.removeCallbacks(hideHud)
         stopBackground()
         super.onDestroy()
+    }
+
+    private fun pipParams(): PictureInPictureParams {
+        fun action(icon: Int, title: String, cmd: String, code: Int): RemoteAction {
+            val pi = PendingIntent.getBroadcast(
+                this, code,
+                Intent(ACTION_PIP).setPackage(packageName).putExtra("cmd", cmd),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            return RemoteAction(Icon.createWithResource(this, icon), title, title, pi)
+        }
+        val actions = listOf(
+            action(android.R.drawable.ic_media_previous, "Trước", "prev", 1),
+            action(
+                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (playing) "Tạm dừng" else "Phát", "toggle", 2
+            ),
+            action(android.R.drawable.ic_media_next, "Tiếp", "next", 3)
+        )
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(actions)
+            .build()
+    }
+
+    private fun updatePip() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            try { setPictureInPictureParams(pipParams()) } catch (e: Exception) { }
+        }
     }
 
     private fun enterPip() {
@@ -293,11 +586,8 @@ class MainActivity : AppCompatActivity() {
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
         ) {
             try {
-                enterPictureInPictureMode(
-                    PictureInPictureParams.Builder()
-                        .setAspectRatio(Rational(16, 9))
-                        .build()
-                )
+                sendCmd("report")
+                enterPictureInPictureMode(pipParams())
             } catch (e: Exception) { }
         }
     }
@@ -328,5 +618,59 @@ class MainActivity : AppCompatActivity() {
             c.hide(WindowInsetsCompat.Type.systemBars())
             c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+    }
+}
+
+// Lớp chứa video fullscreen: bắt thao tác vuốt dọc ở giữa màn hình để chỉnh độ sáng / âm lượng
+class GestureLayout(ctx: Context) : FrameLayout(ctx) {
+    var onGestureStart: ((Boolean) -> Unit)? = null
+    var onGestureMove: ((Boolean, Float) -> Unit)? = null
+    var onGestureEnd: (() -> Unit)? = null
+
+    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+    private var startX = 0f
+    private var startY = 0f
+    private var tracking = false
+    private var active = false
+    private var left = false
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (active) {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE ->
+                    onGestureMove?.invoke(left, (startY - e.y) / (height * 0.6f))
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    active = false
+                    tracking = false
+                    onGestureEnd?.invoke()
+                }
+            }
+            return true
+        }
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = e.x
+                startY = e.y
+                // Bỏ qua vùng trên cùng và vùng dưới (thanh tua, nút điều khiển của trình phát)
+                tracking = e.y > height * 0.12f && e.y < height * 0.72f
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> tracking = false
+            MotionEvent.ACTION_MOVE -> if (tracking) {
+                val dx = e.x - startX
+                val dy = e.y - startY
+                if (abs(dy) > slop * 2 && abs(dy) > abs(dx) * 1.5f) {
+                    active = true
+                    left = startX < width / 2f
+                    // Báo cho trình phát biết thao tác chạm đã bị hủy
+                    val cancel = MotionEvent.obtain(e)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                    onGestureStart?.invoke(left)
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(e)
     }
 }
