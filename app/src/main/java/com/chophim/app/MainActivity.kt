@@ -280,11 +280,33 @@ class MainActivity : AppCompatActivity() {
     if (d && d.__chophim === 1 && e.source === window.parent) handle(d.cmd);
   });
   window.__chophimCmd = function(cmd){ handle(cmd); };
+
+  // Báo cho app biết chỗ vừa chạm có phải vùng cuộn được (danh sách tập...) hay không
+  function scrollable(el){
+    var fs = document.fullscreenElement || document.webkitFullscreenElement;
+    while (el && el.nodeType === 1 && el !== document.body && el !== document.documentElement){
+      var oy = getComputedStyle(el).overflowY;
+      if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight + 8) return true;
+      if (el === fs) break;
+      el = el.parentElement;
+    }
+    return false;
+  }
+  document.addEventListener('touchstart', function(e){
+    var s = false;
+    try { s = scrollable(e.target); } catch(x){}
+    try { if (window.ChophimBridge) window.ChophimBridge.touchInfo(s); } catch(x){}
+  }, { capture: true, passive: true });
 })();
 """
 
     // Cầu nối: trang báo cho app biết video đang phát hay dừng
     private inner class Bridge {
+        @JavascriptInterface
+        fun touchInfo(scrollable: Boolean) {
+            runOnUiThread { fsContainer?.onPageTouchInfo(scrollable) }
+        }
+
         @JavascriptInterface
         fun playState(p: Boolean) {
             runOnUiThread {
@@ -622,6 +644,7 @@ class MainActivity : AppCompatActivity() {
 }
 
 // Lớp chứa video fullscreen: bắt thao tác vuốt dọc ở giữa màn hình để chỉnh độ sáng / âm lượng
+// Nếu ngón tay chạm vào vùng cuộn được của trang (vd danh sách tập) thì nhường cho trang cuộn
 class GestureLayout(ctx: Context) : FrameLayout(ctx) {
     var onGestureStart: ((Boolean) -> Unit)? = null
     var onGestureMove: ((Boolean, Float) -> Unit)? = null
@@ -633,6 +656,13 @@ class GestureLayout(ctx: Context) : FrameLayout(ctx) {
     private var tracking = false
     private var active = false
     private var left = false
+
+    // 0 = chưa biết, 1 = chạm vào chỗ không cuộn (được phép vuốt), 2 = chạm vào vùng cuộn (nhường cho trang)
+    private var info = 0
+
+    fun onPageTouchInfo(scrollable: Boolean) {
+        if (tracking && !active && info == 0) info = if (scrollable) 2 else 1
+    }
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (active) {
@@ -651,6 +681,7 @@ class GestureLayout(ctx: Context) : FrameLayout(ctx) {
             MotionEvent.ACTION_DOWN -> {
                 startX = e.x
                 startY = e.y
+                info = 0
                 // Bỏ qua vùng trên cùng và vùng dưới (thanh tua, nút điều khiển của trình phát)
                 tracking = e.y > height * 0.12f && e.y < height * 0.72f
             }
@@ -659,15 +690,20 @@ class GestureLayout(ctx: Context) : FrameLayout(ctx) {
                 val dx = e.x - startX
                 val dy = e.y - startY
                 if (abs(dy) > slop * 2 && abs(dy) > abs(dx) * 1.5f) {
-                    active = true
-                    left = startX < width / 2f
-                    // Báo cho trình phát biết thao tác chạm đã bị hủy
-                    val cancel = MotionEvent.obtain(e)
-                    cancel.action = MotionEvent.ACTION_CANCEL
-                    super.dispatchTouchEvent(cancel)
-                    cancel.recycle()
-                    onGestureStart?.invoke(left)
-                    return true
+                    if (info == 2) {
+                        // Đang cuộn danh sách của trang: không can thiệp
+                        tracking = false
+                    } else if (info == 1 || e.eventTime - e.downTime > 150) {
+                        active = true
+                        left = startX < width / 2f
+                        // Báo cho trình phát biết thao tác chạm đã bị hủy
+                        val cancel = MotionEvent.obtain(e)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                        onGestureStart?.invoke(left)
+                        return true
+                    }
                 }
             }
         }
