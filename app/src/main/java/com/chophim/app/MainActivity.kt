@@ -41,6 +41,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -368,6 +369,11 @@ class MainActivity : AppCompatActivity() {
                 .replace("Version/4.0 ", "")
         }
 
+        // Không gửi header X-Requested-With (tên app) để trang khó nhận ra khung WebView
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(web.settings, emptySet())
+        }
+
         web.addJavascriptInterface(Bridge(), "ChophimBridge")
 
         web.webChromeClient = object : WebChromeClient() {
@@ -441,6 +447,24 @@ class MainActivity : AppCompatActivity() {
                 if (isShortener(host)) return false
                 val site = siteHost ?: return false
                 return !(host == site || host.endsWith(".$site"))
+            }
+
+            override fun onReceivedError(
+                view: WebView, request: WebResourceRequest, error: WebResourceError
+            ) {
+                if (!request.isForMainFrame) return
+                // Bỏ khóa tên miền cũ để lần thử lại có thể đi sang tên miền mới
+                siteHost = null
+                val host = android.text.TextUtils.htmlEncode(request.url.host ?: "")
+                val msg = android.text.TextUtils.htmlEncode(error.description.toString())
+                val html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>" +
+                    "<body style='background:#111;color:#eee;font-family:sans-serif;padding:24px'>" +
+                    "<h2>Không tải được trang</h2><p>" + host + "</p>" +
+                    "<p style='color:#999'>" + msg + "</p>" +
+                    "<p><a href='https://u.gy/chophim' style='display:inline-block;padding:12px 24px;" +
+                    "background:#fff;color:#000;border-radius:8px;text-decoration:none'>Thử lại</a></p>" +
+                    "</body></html>"
+                view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
