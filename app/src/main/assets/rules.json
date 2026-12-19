@@ -1,0 +1,58 @@
+{
+  "blockKeywords": [
+    "bet",
+    "slot",
+    "casino",
+    "xx88",
+    "789",
+    "kubet",
+    "fun88",
+    "taixiu",
+    "nohu",
+    "xocdia",
+    "baccarat",
+    "nha cai",
+    "quay hu",
+    "ban ca",
+    "popunder"
+  ],
+  "adSelectors": [
+    "[id*='ads']",
+    "[class*='ads']",
+    "[id*='banner']",
+    "[class*='banner']",
+    "[id*='popup']",
+    "[class*='popup']",
+    "[id*='floating']",
+    "[class*='floating']",
+    "iframe[src*='bet']",
+    "iframe[src*='casino']",
+    "iframe[src*='slot']",
+    "iframe[src*='ads']"
+  ],
+  "closeButtonSelectors": [
+    "[aria-label*='close' i]",
+    "[title*='close' i]",
+    "[class*='close-btn']",
+    "[class*='btn-close']",
+    "[id*='close']",
+    ".close",
+    ".btn-close"
+  ],
+  "prevEpisodeSelectors": [
+    "[class*='prev-ep']",
+    "[class*='ep-prev']",
+    "[data-action='prev']",
+    "a[title*='tập trước' i]",
+    "button[title*='tập trước' i]"
+  ],
+  "nextEpisodeSelectors": [
+    "[class*='next-ep']",
+    "[class*='ep-next']",
+    "[data-action='next']",
+    "a[title*='tập kế' i]",
+    "a[title*='tập sau' i]",
+    "button[title*='tập kế' i]",
+    "button[title*='tập sau' i]"
+  ]
+}
