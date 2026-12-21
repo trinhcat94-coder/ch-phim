@@ -41,6 +41,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -493,7 +495,17 @@ class MainActivity : AppCompatActivity() {
             WebViewCompat.addDocumentStartJavaScript(web, controller, setOf("*"))
         }
 
-        web.loadUrl("https://u.gy/chophim")
+        // Dùng dns.google riêng cho app (qua proxy nội bộ), đặt xong mới mở trang
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            val proxy = ProxyConfig.Builder()
+                .addProxyRule("127.0.0.1:${DnsProxy.start()}")
+                .build()
+            ProxyController.getInstance().setProxyOverride(proxy, ContextCompat.getMainExecutor(this)) {
+                web.loadUrl("https://u.gy/chophim")
+            }
+        } else {
+            web.loadUrl("https://u.gy/chophim")
+        }
     }
 
     // ---- Vuốt chỉnh độ sáng (nửa trái) và âm lượng (nửa phải) khi fullscreen ----
