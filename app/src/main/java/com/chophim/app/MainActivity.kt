@@ -444,7 +444,10 @@ class MainActivity : AppCompatActivity() {
                 if (scheme != "http" && scheme != "https") return true
                 val host = req.url.host ?: return true
                 if (isAd(host)) return true
-                if (isShortener(host)) return false
+                if (isShortener(host)) {
+                    siteHost = null   // đi lại qua link rút gọn thì mở khóa tên miền
+                    return false
+                }
                 val site = siteHost ?: return false
                 return !(host == site || host.endsWith(".$site"))
             }
