@@ -72,6 +72,10 @@ class MainActivity : AppCompatActivity() {
     // Popup: trạng thái phát để đổi icon Phát / Tạm dừng
     private var playing = true
 
+    // Số lần tự thử lại trong một đợt lỗi mạng
+    private var retries = 0
+    private var firstErrorAt = 0L
+
     private val adHosts = listOf(
         "doubleclick.net", "googlesyndication.com", "googleadservices.com",
         "adservice.google.com", "popads.net", "propellerads.com",
@@ -114,6 +118,8 @@ class MainActivity : AppCompatActivity() {
     for (var i=0;i<l.length;i++){ if (!ext(hostOf(l[i].href))) return false; }
     return true;
   }
+  // Chỉ ẩn, không xóa: xóa node do React/Next.js quản lý sẽ làm trang sập
+  function hide(e){ e.style.setProperty('display','none','important'); }
   function kill(a){
     var el = a, fixed = null;
     for (var i=0; i<8 && el && el !== document.body; i++){
@@ -122,7 +128,7 @@ class MainActivity : AppCompatActivity() {
       el = el.parentElement;
     }
     if (fixed && allExt(fixed) && (fixed.innerText||'').trim().length < 40){
-      fixed.remove(); return;
+      hide(fixed); return;
     }
     var n = a;
     for (var j=0; j<3; j++){
@@ -130,7 +136,7 @@ class MainActivity : AppCompatActivity() {
       if (!par || par === document.body) break;
       if (par.children.length === 1 && (par.innerText||'').trim() === '') n = par; else break;
     }
-    n.remove();
+    hide(n);
   }
   function scan(){
     var as = document.querySelectorAll('a[href]');
@@ -458,6 +464,17 @@ class MainActivity : AppCompatActivity() {
                 if (!request.isForMainFrame) return
                 // Bỏ khóa tên miền cũ để lần thử lại có thể đi sang tên miền mới
                 siteHost = null
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - firstErrorAt > 30_000) { firstErrorAt = now; retries = 0 }
+                if (error.errorCode == ERROR_CONNECT || error.errorCode == ERROR_UNKNOWN ||
+                    error.errorCode == ERROR_IO || error.errorCode == ERROR_TIMEOUT) {
+                    if (retries < 2) {
+                        retries++
+                        val url = request.url.toString()
+                        ui.postDelayed({ view.loadUrl(url) }, 1500L * retries)
+                        return
+                    }
+                }
                 val host = android.text.TextUtils.htmlEncode(request.url.host ?: "")
                 val msg = android.text.TextUtils.htmlEncode(error.description.toString())
                 val html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>" +
