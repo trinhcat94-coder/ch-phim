@@ -9,7 +9,7 @@ import javax.net.ssl.HttpsURLConnection
 import kotlin.concurrent.thread
 
 /**
- * Proxy nội bộ (chỉ nghe ở 127.0.0.1) để WebView phân giải tên miền bằng dns.google (DoH)
+ * Proxy nội bộ (chỉ nghe ở 127.0.0.1) để WebView phân giải tên miền bằng DoH của Cloudflare/Google
  * thay vì DNS của máy. HTTPS chỉ được chuyển tiếp nguyên vẹn, proxy không giải mã.
  */
 object DnsProxy {
@@ -33,14 +33,16 @@ object DnsProxy {
         return s.localPort
     }
 
-    // Gọi thẳng IP của dns.google nên không cần DNS của máy
+    // Hỏi thẳng IP của Cloudflare (1.1.1.1), không được thì tới Google, nên không cần DNS của máy
     private fun doh(host: String): List<String> {
-        for (ip in listOf("8.8.8.8", "8.8.4.4")) {
+        for (ip in listOf("1.1.1.1", "1.0.0.1", "8.8.8.8")) {
             try {
-                val url = URL("https://$ip/resolve?name=${URLEncoder.encode(host, "UTF-8")}&type=A")
+                val path = if (ip.startsWith("8.")) "resolve" else "dns-query"
+                val url = URL("https://$ip/$path?name=${URLEncoder.encode(host, "UTF-8")}&type=A")
                 val c = url.openConnection(Proxy.NO_PROXY) as HttpsURLConnection
-                c.connectTimeout = 4000
-                c.readTimeout = 4000
+                c.setRequestProperty("Accept", "application/dns-json")
+                c.connectTimeout = 3000
+                c.readTimeout = 3000
                 val json = c.inputStream.bufferedReader().use { it.readText() }
                 val ips = Regex("\"data\"\\s*:\\s*\"(\\d{1,3}(?:\\.\\d{1,3}){3})\"")
                     .findAll(json).map { it.groupValues[1] }.toList()
