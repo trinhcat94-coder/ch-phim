@@ -93,8 +93,12 @@ class MainActivity : AppCompatActivity() {
     private val badWords = listOf(
         "qq88", "789bet", "f8bet", "11bet", "fc88", "hi88", "jun88", "kubet",
         "new88", "8xbet", "78win", "sunwin", "shbet", "m88", "w88", "fb88",
-        "188bet", "okvip", "go88", "rikvip", "nhacai", "casino"
+        "188bet", "okvip", "go88", "rikvip", "nhacai", "casino",
+        "debet", "may88", "vic88", "zowin", "fo88"
     )
+
+    // Tên nhà cái nằm trong tên file ảnh/video quảng cáo (dù host ở đâu)
+    private val adFile = Regex("(debet|may88|vic88|zowin|fo88)", RegexOption.IGNORE_CASE)
 
     private fun isAd(host: String?) =
         host != null && (adHosts.any { host == it || host.endsWith(".$it") } ||
@@ -156,6 +160,136 @@ class MainActivity : AppCompatActivity() {
     window.__adT = setTimeout(scan, 150);
   }).observe(document.documentElement, {childList:true, subtree:true});
   setInterval(scan, 1500);
+})();
+"""
+
+    // Chặn quảng cáo nhà cái: banner, popup, logo đè video, video quảng cáo
+    private val blocker = """
+(function(){
+  if (window.__blk2) return;
+  window.__blk2 = true;
+  var BRAND = /(debet|may88|vic88|zowin|zo\.win|fo88|8xbet|789bet|jun88|kubet|sunwin|go88|hi88|new88|shbet|f8bet|okvip|rikvip)/i;
+  var AD_LABEL = /^(quảng cáo|bỏ qua( quảng cáo)? sau \d+ ?s?)${'$'}/i;
+  var SKIP = /^(bỏ qua( quảng cáo)?|skip( ad| ads)?)( ?[»›>])?${'$'}/i;
+
+  function hide(e){ if (e) e.style.setProperty('display','none','important'); }
+  function box(e){ return e.getBoundingClientRect(); }
+  function text(e){ return (e.textContent || '').replace(/\s+/g,' ').trim(); }
+  function info(e){
+    return [e.getAttribute('src'), e.getAttribute('data-src'), e.getAttribute('alt'),
+            e.getAttribute('title'), e.getAttribute('href')].join(' ');
+  }
+  // Ẩn luôn khung bọc ngoài nếu bên trong không còn gì khác
+  function hideWithWrap(e){
+    var n = e;
+    for (var i = 0; i < 3; i++){
+      var p = n.parentElement;
+      if (!p || p === document.body || p.children.length !== 1 || text(p).length > 30) break;
+      n = p;
+    }
+    hide(n);
+  }
+
+  // 1. Banner ngang dài (trên, dưới, dưới trình phát) + mọi thứ mang tên nhà cái
+  function banners(){
+    var vw = window.innerWidth;
+    document.querySelectorAll('img, iframe, ins, a').forEach(function(e){
+      if (e.querySelector('video, input')) return;
+      if (BRAND.test(info(e))) { hideWithWrap(e); return; }
+      var r = box(e);
+      var wide = r.width >= vw * 0.65 && r.height >= 20 && r.height <= 160 && r.width / r.height >= 4.5;
+      if (!wide) return;
+      if (e.tagName === 'A' && !e.querySelector('img') && getComputedStyle(e).backgroundImage.indexOf('url(') < 0) return;
+      hideWithWrap(e);
+    });
+  }
+
+  // 2. Thanh nổi có nút "Tắt quảng cáo", tiêu đề "tài trợ bởi", nhãn đè lên poster
+  function labels(){
+    document.querySelectorAll('div, span, a, button, p, h2, h3').forEach(function(e){
+      var t = text(e);
+      if (e.children.length <= 2 && /^tắt quảng cáo ?[×x✕]?${'$'}/i.test(t)){
+        for (var n = e; n && n !== document.body; n = n.parentElement){
+          if (getComputedStyle(n).position === 'fixed'){ hide(n); break; }
+        }
+      }
+      if (/tài trợ bởi/i.test(t) && t.length < 60 && !e.__sp){
+        e.__sp = true;
+        var walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT), node;
+        while ((node = walk.nextNode())) node.nodeValue = node.nodeValue.replace(/\s*[-–]?\s*tài trợ bởi.*/i, '');
+        var next = e.nextElementSibling;
+        var logo = next && (next.tagName === 'IMG' ? next : next.querySelector('img'));
+        if (logo && text(next) === '' && box(logo).height < 60) hide(next);
+        e.querySelectorAll('img').forEach(hide);
+      }
+    });
+    document.querySelectorAll('a img').forEach(function(img){
+      var r = box(img);
+      if (r.width > 0 && r.height < 45 && r.width / r.height >= 2.5 &&
+          getComputedStyle(img).position === 'absolute' && img.closest('a').querySelectorAll('img').length > 1) hide(img);
+    });
+  }
+
+  // 3. Popup và logo nhà cái đè lên video
+  function overlays(){
+    document.querySelectorAll('video').forEach(function(v){
+      var vr = box(v);
+      if (vr.width < 200) return;
+      var root = v.parentElement;
+      for (var i = 0; i < 4 && root && root.parentElement && root.parentElement !== document.body; i++){
+        if (box(root.parentElement).height > vr.height * 1.3) break;
+        root = root.parentElement;
+      }
+      if (!root) return;
+      root.querySelectorAll('img, ins, iframe, a[href], .jw-logo').forEach(function(e){
+        if (e.contains(v) || /poster|thumb|preview/i.test(e.className + ' ' + e.parentElement.className)) return;
+        var r = box(e);
+        if (!r.width || r.right <= vr.left || r.left >= vr.right || r.bottom <= vr.top || r.top >= vr.bottom) return;
+        if (e.tagName === 'A' && !e.querySelector('img')) return;
+        var n = e;
+        while (n.parentElement && n.parentElement !== root && !n.parentElement.contains(v) &&
+               text(n.parentElement).length < 40 &&
+               !n.parentElement.querySelector('input, [role="slider"]')) n = n.parentElement;
+        hide(n);
+      });
+    });
+  }
+
+  // 4. Video quảng cáo đầu/giữa tập: tua tới cuối rồi bấm bỏ qua
+  function preroll(){
+    var isAd = false;
+    document.querySelectorAll('div, span, button, a').forEach(function(e){
+      if (e.children.length > 2) return;
+      var t = text(e);
+      if (!t || t.length > 30 || !box(e).width || getComputedStyle(e).visibility === 'hidden') return;
+      if (AD_LABEL.test(t)) isAd = true;
+      if (SKIP.test(t)) e.click();
+    });
+    document.querySelectorAll('video').forEach(function(v){
+      var short = isFinite(v.duration) && v.duration > 0 && v.duration < 180;
+      if (isAd && short){
+        if (!v.__ad){ v.__ad = true; v.__muted = v.muted; }
+        v.muted = true;
+        v.playbackRate = 16;
+        try { v.currentTime = v.duration - 0.1; } catch(x){}
+      } else if (v.__ad && !short && v.duration > 0){
+        v.__ad = false;
+        v.muted = v.__muted;
+        v.playbackRate = 1;
+      }
+    });
+  }
+
+  function run(){
+    if (!document.body) return;
+    [banners, labels, overlays, preroll].forEach(function(f){ try { f(); } catch(x){} });
+  }
+  var timer = null;
+  new MutationObserver(function(){
+    if (!timer) timer = setTimeout(function(){ timer = null; run(); }, 200);
+  }).observe(document, { childList: true, subtree: true });
+  document.addEventListener('load', run, true);
+  setInterval(run, 700);
 })();
 """
 
@@ -444,7 +578,8 @@ class MainActivity : AppCompatActivity() {
             override fun shouldInterceptRequest(
                 view: WebView, req: WebResourceRequest
             ): WebResourceResponse? =
-                if (isAd(req.url.host))
+                if (isAd(req.url.host) ||
+                    (!req.isForMainFrame && adFile.containsMatchIn(req.url.lastPathSegment ?: "")))
                     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 else null
 
@@ -498,7 +633,10 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 val h = Uri.parse(url).host
                 if (siteHost == null && h != null && !isShortener(h)) siteHost = h
-                if (h != null && !isShortener(h)) view.evaluateJavascript(cleaner, null)
+                if (h != null && !isShortener(h)) {
+                    view.evaluateJavascript(cleaner, null)
+                    view.evaluateJavascript(blocker, null)
+                }
             }
         }
 
@@ -513,6 +651,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(web, blocker, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, skipper, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, keepAlive, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, controller, setOf("*"))
