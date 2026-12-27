@@ -199,7 +199,8 @@ class MainActivity : AppCompatActivity() {
       var r = box(e);
       var wide = r.width >= vw * 0.65 && r.height >= 20 && r.height <= 160 && r.width / r.height >= 4.5;
       if (!wide) return;
-      if (e.tagName === 'A' && !e.querySelector('img') && getComputedStyle(e).backgroundImage.indexOf('url(') < 0) return;
+      // Link có chữ là nút bấm (vd "Xem phim"), không phải banner. Banner ảnh đã bị bắt qua thẻ img
+      if (e.tagName === 'A' && (text(e) !== '' || getComputedStyle(e).backgroundImage.indexOf('url(') < 0)) return;
       hideWithWrap(e);
     });
   }
