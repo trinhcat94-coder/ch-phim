@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Rational
 import android.util.TypedValue
@@ -52,7 +53,17 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val ACTION_PIP = "com.chophim.app.PIP_CMD"
+        // ====== ĐỔI LINK TRUY CẬP Ở ĐÂY (chỉ sửa đúng dòng dưới, giữ nguyên dấu ngoặc kép) ======
+        const val START_URL = "https://motchill10.app/"
+        // ================================================================================
+        const val WAIT_HTML = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>" +
+            "<body style='background:#111;color:#eee;font-family:sans-serif;padding:24px'>" +
+            "<h3>Đang kết nối lại...</h3></body></html>"
     }
+
+    // Đếm số lần tự thử lại khi lần tải trang bị hụt
+    private var retryCount = 0
+    private var lastErrorAt = 0L
 
     private lateinit var web: WebView
     private var siteHost: String? = null
@@ -71,10 +82,6 @@ class MainActivity : AppCompatActivity() {
 
     // Popup: trạng thái phát để đổi icon Phát / Tạm dừng
     private var playing = true
-
-    // Số lần tự thử lại trong một đợt lỗi mạng
-    private var retries = 0
-    private var firstErrorAt = 0L
 
     private val adHosts = listOf(
         "doubleclick.net", "googlesyndication.com", "googleadservices.com",
@@ -118,8 +125,6 @@ class MainActivity : AppCompatActivity() {
     for (var i=0;i<l.length;i++){ if (!ext(hostOf(l[i].href))) return false; }
     return true;
   }
-  // Chỉ ẩn, không xóa: xóa node do React/Next.js quản lý sẽ làm trang sập
-  function hide(e){ e.style.setProperty('display','none','important'); }
   function kill(a){
     var el = a, fixed = null;
     for (var i=0; i<8 && el && el !== document.body; i++){
@@ -128,7 +133,7 @@ class MainActivity : AppCompatActivity() {
       el = el.parentElement;
     }
     if (fixed && allExt(fixed) && (fixed.innerText||'').trim().length < 40){
-      hide(fixed); return;
+      fixed.remove(); return;
     }
     var n = a;
     for (var j=0; j<3; j++){
@@ -136,7 +141,7 @@ class MainActivity : AppCompatActivity() {
       if (!par || par === document.body) break;
       if (par.children.length === 1 && (par.innerText||'').trim() === '') n = par; else break;
     }
-    hide(n);
+    n.remove();
   }
   function scan(){
     var as = document.querySelectorAll('a[href]');
@@ -450,10 +455,7 @@ class MainActivity : AppCompatActivity() {
                 if (scheme != "http" && scheme != "https") return true
                 val host = req.url.host ?: return true
                 if (isAd(host)) return true
-                if (isShortener(host)) {
-                    siteHost = null   // đi lại qua link rút gọn thì mở khóa tên miền
-                    return false
-                }
+                if (isShortener(host)) return false
                 val site = siteHost ?: return false
                 return !(host == site || host.endsWith(".$site"))
             }
@@ -462,295 +464,28 @@ class MainActivity : AppCompatActivity() {
                 view: WebView, request: WebResourceRequest, error: WebResourceError
             ) {
                 if (!request.isForMainFrame) return
-                // Bỏ khóa tên miền cũ để lần thử lại có thể đi sang tên miền mới
-                siteHost = null
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - firstErrorAt > 30_000) { firstErrorAt = now; retries = 0 }
-                if (error.errorCode == ERROR_CONNECT || error.errorCode == ERROR_UNKNOWN ||
-                    error.errorCode == ERROR_IO || error.errorCode == ERROR_TIMEOUT) {
-                    if (retries < 2) {
-                        retries++
-                        val url = request.url.toString()
-                        ui.postDelayed({ view.loadUrl(url) }, 1500L * retries)
-                        return
-                    }
+
+                // Lỗi liên tục thì đếm lại từ đầu sau 20 giây
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastErrorAt > 20000) retryCount = 0
+                lastErrorAt = now
+
+                if (retryCount < 3) {
+                    // Lần tải đầu hay bị hụt: tự thử lại vài lần thay vì hiện lỗi ngay
+                    retryCount++
+                    val path = request.url.path ?: "/"
+                    val target = if (path.isEmpty() || path == "/") START_URL else request.url.toString()
+                    view.loadDataWithBaseURL(null, WAIT_HTML, "text/html", "utf-8", null)
+                    view.postDelayed({ view.loadUrl(target) }, 1000L * retryCount)
+                    return
                 }
+
+                // Thử nhiều lần vẫn lỗi: hiện trang lỗi + nút Thử lại, bỏ khóa tên miền cũ
+                retryCount = 0
+                siteHost = null
                 val host = android.text.TextUtils.htmlEncode(request.url.host ?: "")
                 val msg = android.text.TextUtils.htmlEncode(error.description.toString())
                 val html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>" +
                     "<body style='background:#111;color:#eee;font-family:sans-serif;padding:24px'>" +
-                    "<h2>Không tải được trang</h2><p>" + host + "</p>" +
-                    "<p style='color:#999'>" + msg + "</p>" +
-                    "<p><a href='https://u.gy/chophim' style='display:inline-block;padding:12px 24px;" +
-                    "background:#fff;color:#000;border-radius:8px;text-decoration:none'>Thử lại</a></p>" +
-                    "</body></html>"
-                view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
-            }
-
-            override fun onPageFinished(view: WebView, url: String?) {
-                val h = Uri.parse(url).host
-                if (siteHost == null && h != null && !isShortener(h)) siteHost = h
-                if (h != null && !isShortener(h)) view.evaluateJavascript(cleaner, null)
-            }
-        }
-
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                when {
-                    customView != null -> web.webChromeClient?.onHideCustomView()
-                    web.canGoBack() -> web.goBack()
-                    else -> finish()
-                }
-            }
-        })
-
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(web, skipper, setOf("*"))
-            WebViewCompat.addDocumentStartJavaScript(web, keepAlive, setOf("*"))
-            WebViewCompat.addDocumentStartJavaScript(web, controller, setOf("*"))
-        }
-
-        web.loadUrl("https://u.gy/chophim")
-    }
-
-    // ---- Vuốt chỉnh độ sáng (nửa trái) và âm lượng (nửa phải) khi fullscreen ----
-
-    private fun gestureStart(left: Boolean) {
-        if (left) {
-            startBrightness = currentBrightness()
-        } else {
-            maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            startVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
-        }
-    }
-
-    private fun gestureMove(left: Boolean, frac: Float) {
-        if (left) {
-            val b = (startBrightness + frac).coerceIn(0.02f, 1f)
-            setBrightness(b)
-            showHud("Độ sáng " + (b * 100).roundToInt() + "%")
-        } else {
-            val v = (startVolume + frac * maxVolume).roundToInt().coerceIn(0, maxVolume)
-            try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0) } catch (e: Exception) { }
-            showHud("Âm lượng " + (v * 100 / maxVolume) + "%")
-        }
-    }
-
-    private fun currentBrightness(): Float {
-        val b = window.attributes.screenBrightness
-        if (b >= 0f) return b
-        return try {
-            (Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f)
-                .coerceIn(0.05f, 1f)
-        } catch (e: Exception) { 0.5f }
-    }
-
-    private fun setBrightness(v: Float) {
-        val lp = window.attributes
-        lp.screenBrightness = v
-        window.attributes = lp
-    }
-
-    private fun showHud(text: String) {
-        hud?.let {
-            it.text = text
-            it.visibility = View.VISIBLE
-            ui.removeCallbacks(hideHud)
-            ui.postDelayed(hideHud, 900)
-        }
-    }
-
-    private fun makeHud(): TextView {
-        val d = resources.displayMetrics.density
-        return TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            gravity = Gravity.CENTER
-            setPadding((20 * d).toInt(), (10 * d).toInt(), (20 * d).toInt(), (10 * d).toInt())
-            background = GradientDrawable().apply {
-                setColor(0xAA000000.toInt())
-                cornerRadius = 24 * d
-            }
-            visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            ).apply { topMargin = (40 * d).toInt() }
-        }
-    }
-
-    // ---- Chạy nền + popup thu nhỏ (có nút Trước / Phát-Dừng / Tiếp) ----
-
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        startBackground()
-        if (customView != null) enterPip()
-    }
-
-    override fun onStart() {
-        super.onStart()
-        web.onResume()
-        stopBackground()
-    }
-
-    override fun onPictureInPictureModeChanged(
-        isInPictureInPictureMode: Boolean, newConfig: Configuration
-    ) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        if (isInPictureInPictureMode) {
-            sendCmd("report")
-            updatePip()
-        } else if (lifecycle.currentState == Lifecycle.State.CREATED) {
-            // Người dùng bấm X đóng popup: dừng phát hẳn
-            web.evaluateJavascript(
-                "document.querySelectorAll('video,audio').forEach(function(m){m.pause();});", null
-            )
-            web.onPause()
-            stopBackground()
-        }
-    }
-
-    override fun onDestroy() {
-        try { unregisterReceiver(pipReceiver) } catch (e: Exception) { }
-        ui.removeCallbacks(hideHud)
-        stopBackground()
-        super.onDestroy()
-    }
-
-    private fun pipParams(): PictureInPictureParams {
-        fun action(icon: Int, title: String, cmd: String, code: Int): RemoteAction {
-            val pi = PendingIntent.getBroadcast(
-                this, code,
-                Intent(ACTION_PIP).setPackage(packageName).putExtra("cmd", cmd),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-            return RemoteAction(Icon.createWithResource(this, icon), title, title, pi)
-        }
-        val actions = listOf(
-            action(android.R.drawable.ic_media_previous, "Trước", "prev", 1),
-            action(
-                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                if (playing) "Tạm dừng" else "Phát", "toggle", 2
-            ),
-            action(android.R.drawable.ic_media_next, "Tiếp", "next", 3)
-        )
-        return PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
-            .setActions(actions)
-            .build()
-    }
-
-    private fun updatePip() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            try { setPictureInPictureParams(pipParams()) } catch (e: Exception) { }
-        }
-    }
-
-    private fun enterPip() {
-        if (Build.VERSION.SDK_INT >= 26 &&
-            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        ) {
-            try {
-                sendCmd("report")
-                enterPictureInPictureMode(pipParams())
-            } catch (e: Exception) { }
-        }
-    }
-
-    private fun startBackground() {
-        try {
-            ContextCompat.startForegroundService(this, Intent(this, PlaybackService::class.java))
-        } catch (e: Exception) { }
-    }
-
-    private fun stopBackground() {
-        try { stopService(Intent(this, PlaybackService::class.java)) } catch (e: Exception) { }
-    }
-
-    private fun bars(show: Boolean) {
-        // Cho phép vẽ lấn vào vùng tai thỏ / camera khi fullscreen
-        if (Build.VERSION.SDK_INT >= 28) {
-            val lp = window.attributes
-            lp.layoutInDisplayCutoutMode =
-                if (show) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            window.attributes = lp
-        }
-        val c = WindowInsetsControllerCompat(window, window.decorView)
-        WindowCompat.setDecorFitsSystemWindows(window, show)
-        if (show) c.show(WindowInsetsCompat.Type.systemBars())
-        else {
-            c.hide(WindowInsetsCompat.Type.systemBars())
-            c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
-    }
-}
-
-// Lớp chứa video fullscreen: bắt thao tác vuốt dọc ở giữa màn hình để chỉnh độ sáng / âm lượng
-// Nếu ngón tay chạm vào vùng cuộn được của trang (vd danh sách tập) thì nhường cho trang cuộn
-class GestureLayout(ctx: Context) : FrameLayout(ctx) {
-    var onGestureStart: ((Boolean) -> Unit)? = null
-    var onGestureMove: ((Boolean, Float) -> Unit)? = null
-    var onGestureEnd: (() -> Unit)? = null
-
-    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
-    private var startX = 0f
-    private var startY = 0f
-    private var tracking = false
-    private var active = false
-    private var left = false
-
-    // 0 = chưa biết, 1 = chạm vào chỗ không cuộn (được phép vuốt), 2 = chạm vào vùng cuộn (nhường cho trang)
-    private var info = 0
-
-    fun onPageTouchInfo(scrollable: Boolean) {
-        if (tracking && !active && info == 0) info = if (scrollable) 2 else 1
-    }
-
-    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
-        if (active) {
-            when (e.actionMasked) {
-                MotionEvent.ACTION_MOVE ->
-                    onGestureMove?.invoke(left, (startY - e.y) / (height * 0.6f))
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    active = false
-                    tracking = false
-                    onGestureEnd?.invoke()
-                }
-            }
-            return true
-        }
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                startX = e.x
-                startY = e.y
-                info = 0
-                // Bỏ qua vùng trên cùng và vùng dưới (thanh tua, nút điều khiển của trình phát)
-                tracking = e.y > height * 0.12f && e.y < height * 0.72f
-            }
-            MotionEvent.ACTION_POINTER_DOWN -> tracking = false
-            MotionEvent.ACTION_MOVE -> if (tracking) {
-                val dx = e.x - startX
-                val dy = e.y - startY
-                if (abs(dy) > slop * 2 && abs(dy) > abs(dx) * 1.5f) {
-                    if (info == 2) {
-                        // Đang cuộn danh sách của trang: không can thiệp
-                        tracking = false
-                    } else if (info == 1 || e.eventTime - e.downTime > 150) {
-                        active = true
-                        left = startX < width / 2f
-                        // Báo cho trình phát biết thao tác chạm đã bị hủy
-                        val cancel = MotionEvent.obtain(e)
-                        cancel.action = MotionEvent.ACTION_CANCEL
-                        super.dispatchTouchEvent(cancel)
-                        cancel.recycle()
-                        onGestureStart?.invoke(left)
-                        return true
-                    }
-                }
-            }
-        }
-        return super.dispatchTouchEvent(e)
-    }
-}
+                    "<h2>Không tải đ
+                
